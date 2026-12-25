@@ -28,6 +28,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
               <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -35,7 +36,7 @@ jobs:
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               <package android:name="com.whatsapp"/>
             </queries>
-            <application android:label="مساعدي" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <application android:label="MAYA" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
@@ -54,6 +55,12 @@ jobs:
           import android.provider.AlarmClock;
           import android.provider.ContactsContract.CommonDataKinds.Phone;
           import android.speech.RecognizerIntent;
+          import android.speech.RecognitionListener;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.speech.tts.Voice;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.speech.tts.TextToSpeech;
           import android.widget.Button;
           import java.util.*;
@@ -62,32 +69,91 @@ jobs:
             TextToSpeech tts;
             Button btn;
 
+            SpeechRecognizer sr;
+            Handler handler = new Handler(Looper.getMainLooper());
+            boolean active, awake, speaking;
+            Runnable again = this::listen;
+
             public void onCreate(Bundle b) {
               super.onCreate(b);
+              getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
               btn = new Button(this);
-              btn.setText("دوس واتكلم");
+              btn.setText("قول: يا مايا");
               btn.setTextSize(32);
-              btn.setOnClickListener(v -> listen());
+              btn.setOnClickListener(v -> { awake = true; say(pick("أيوه", "معاك", "ها، قول")); });
               setContentView(btn);
-              tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ar", "EG")); });
-              requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS}, 1);
+              tts = new TextToSpeech(this, st -> {
+                if (st != TextToSpeech.SUCCESS) return;
+                tts.setLanguage(new Locale("ar", "EG"));
+                try {
+                  Voice best = null;
+                  for (Voice v : tts.getVoices()) {
+                    if (!v.getLocale().getLanguage().startsWith("ar") || v.getFeatures().contains("notInstalled")) continue;
+                    if (best == null || score(v) > score(best)) best = v;
+                  }
+                  if (best != null) tts.setVoice(best);
+                } catch (Exception e) {}
+              });
+              tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                public void onStart(String id) {}
+                public void onDone(String id) { resume(); }
+                public void onError(String id) { resume(); }
+              });
+              sr = SpeechRecognizer.createSpeechRecognizer(this);
+              sr.setRecognitionListener(new RecognitionListener() {
+                public void onResults(Bundle r) {
+                  ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  if (l != null && !l.isEmpty()) heard(l.get(0));
+                  later(400);
+                }
+                public void onError(int e) { later(1000); }
+                public void onReadyForSpeech(Bundle p) {}
+                public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float v) {}
+                public void onBufferReceived(byte[] d) {}
+                public void onEndOfSpeech() {}
+                public void onPartialResults(Bundle p) {}
+                public void onEvent(int t, Bundle p) {}
+              });
+              requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.READ_CONTACTS}, 1);
             }
 
+            String pick(String... a) { return a[new Random().nextInt(a.length)]; }
+            static int score(Voice v) { return v.getQuality() + (v.getLocale().getCountry().startsWith("EG") ? 1000 : 0); }
+
+            protected void onResume() { super.onResume(); active = true; later(500); }
+            protected void onPause() { super.onPause(); active = false; awake = false; handler.removeCallbacks(again); sr.cancel(); }
+            protected void onDestroy() { sr.destroy(); tts.shutdown(); super.onDestroy(); }
+            public void onRequestPermissionsResult(int c, String[] p, int[] g) { later(500); }
+
+            void later(int ms) { handler.removeCallbacks(again); if (active && !speaking) handler.postDelayed(again, ms); }
+            void resume() { handler.post(() -> { speaking = false; later(300); }); }
+
             void listen() {
+              if (!active || speaking) return;
               Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
               i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
               i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
-              try { startActivityForResult(i, 2); } catch (Exception e) { say("مفيش خدمة صوت على الموبايل"); }
+              sr.startListening(i);
             }
 
-            protected void onActivityResult(int req, int res, Intent data) {
-              if (req != 2 || res != RESULT_OK || data == null) return;
-              String text = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0);
+            void heard(String text) {
+              int at = text.indexOf("مايا");
+              if (at >= 0) text = text.substring(at + 4).trim();
+              else if (!awake) return;
+              if (text.isEmpty()) { awake = true; say(pick("أيوه", "معاك", "ها، قول")); return; }
+              awake = false;
               btn.setText(text);
-              try { run(text); } catch (Exception e) { say("معرفتش أنفذ الأمر"); }
+              try { run(text); } catch (Exception e) { say(pick("معلش، ما عرفتش أعملها", "لأ دي ما ظبطتش معايا")); }
             }
 
-            void say(String s) { btn.setText(s); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a"); }
+            void say(String s) {
+              btn.setText(s);
+              speaking = true;
+              handler.removeCallbacks(again);
+              sr.cancel();
+              if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a") != TextToSpeech.SUCCESS) resume();
+            }
 
             static String norm(String s) {
               s = s.toLowerCase().replaceAll("[أإآ]", "ا").replace('ة', 'ه').replace('ى', 'ي');
@@ -99,24 +165,27 @@ jobs:
               String[] w = text.trim().split("\\s+");
               String first = norm(w[0]);
               String rest = String.join(" ", Arrays.copyOfRange(w, 1, w.length));
-              if (first.equals("افتح") || first.equals("افتحلي")) open(rest);
+              if (norm(text).startsWith("ازيك")) say(pick("الحمد لله، وإنت عامل إيه؟", "تمام الحمد لله، أؤمرني"));
+              else if (first.equals("افتح") || first.equals("افتحلي")) open(rest);
               else if (first.equals("كلم") || first.equals("كلملي") || first.equals("اتصل")) {
                 String name = rest.replaceFirst("^(ب|على |علي )\\s*", "");
                 String num = find(name);
-                if (num == null) { say("مش لاقي " + name); return; }
+                if (num == null) { say("مش لاقية " + name); return; }
+                say(pick("حاضر", "ماشي"));
                 startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))));
               } else if (first.equals("ابعت") && w.length > 2) {
                 String name = w[1].replaceFirst("^ل", "");
                 String msg = String.join(" ", Arrays.copyOfRange(w, 2, w.length));
                 String num = find(name);
-                if (num == null) { say("مش لاقي " + name); return; }
+                if (num == null) { say("مش لاقية " + name); return; }
                 num = num.replaceAll("[^0-9+]", "");
                 if (num.startsWith("00")) num = num.substring(2);
                 else if (num.startsWith("0")) num = "2" + num;
                 num = num.replace("+", "");
+                say("كتبتهالك، دوس إرسال");
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + num + "?text=" + Uri.encode(msg))));
               } else if (first.startsWith("صحي") || norm(text).contains("منبه")) alarm(norm(text));
-              else say("لسه مش فاهم الأمر ده");
+              else say(pick("معلش، قولها تاني كده", "إيه؟ ما فهمتش قصدك"));
             }
 
             String find(String name) {
@@ -140,11 +209,12 @@ jobs:
               for (ResolveInfo r : getPackageManager().queryIntentActivities(q, 0)) {
                 String label = norm(r.loadLabel(getPackageManager()).toString());
                 if (label.contains(t) || label.contains(en)) {
+                  say(pick("حاضر", "أهو", "ثانية واحدة"));
                   startActivity(getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName));
                   return;
                 }
               }
-              say("مش لاقي تطبيق " + name);
+              say("مش لاقية برنامج اسمه " + name);
             }
 
             void alarm(String t) {
@@ -158,15 +228,16 @@ jobs:
                 }
                 for (int i = 0; i < 12; i++) if (x.equals(words[i])) h = i + 1;
               }
-              if (h < 0 || h > 23 || m > 59) { say("قولّي الساعة كام"); return; }
+              if (h < 0 || h > 23 || m > 59) { say("الساعة كام؟ قولهالي مع الأمر"); return; }
               if (t.contains("ونص")) m = 30;
               if (t.contains("وربع")) m = 15;
               if (t.contains("الا ربع")) { h = (h + 23) % 24; m = 45; }
               if (h < 12 && (t.contains("بالليل") || t.contains("مساء") || t.contains("العصر") || t.contains("المغرب"))) h += 12;
-              startActivity(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m));
+              say(pick("خلاص، ظبطتلك المنبه", "تمام، هصحيك"));
+              startActivity(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_SKIP_UI, true).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m));
             }
           }
           EOF
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
-        with: { name: mosaed-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with: { name: MAYA-apk, path: app/build/outputs/apk/debug/app-debug.apk }
