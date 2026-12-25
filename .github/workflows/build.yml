@@ -1,0 +1,172 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/mosaed/app
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'com.mosaed.app'
+            compileSdk 35
+            defaultConfig { applicationId 'com.mosaed.app'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.1' }
+            compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+            <queries>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <package android:name="com.whatsapp"/>
+            </queries>
+            <application android:label="مساعدي" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/mosaed/app/MainActivity.java <<'EOF'
+          package com.mosaed.app;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.AlarmClock;
+          import android.provider.ContactsContract.CommonDataKinds.Phone;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.widget.Button;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+            TextToSpeech tts;
+            Button btn;
+
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              btn = new Button(this);
+              btn.setText("دوس واتكلم");
+              btn.setTextSize(32);
+              btn.setOnClickListener(v -> listen());
+              setContentView(btn);
+              tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("ar", "EG")); });
+              requestPermissions(new String[]{android.Manifest.permission.READ_CONTACTS}, 1);
+            }
+
+            void listen() {
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+              try { startActivityForResult(i, 2); } catch (Exception e) { say("مفيش خدمة صوت على الموبايل"); }
+            }
+
+            protected void onActivityResult(int req, int res, Intent data) {
+              if (req != 2 || res != RESULT_OK || data == null) return;
+              String text = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0);
+              btn.setText(text);
+              try { run(text); } catch (Exception e) { say("معرفتش أنفذ الأمر"); }
+            }
+
+            void say(String s) { btn.setText(s); tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a"); }
+
+            static String norm(String s) {
+              s = s.toLowerCase().replaceAll("[أإآ]", "ا").replace('ة', 'ه').replace('ى', 'ي');
+              for (int d = 0; d < 10; d++) s = s.replace((char) ('٠' + d), (char) ('0' + d));
+              return s.trim();
+            }
+
+            void run(String text) {
+              String[] w = text.trim().split("\\s+");
+              String first = norm(w[0]);
+              String rest = String.join(" ", Arrays.copyOfRange(w, 1, w.length));
+              if (first.equals("افتح") || first.equals("افتحلي")) open(rest);
+              else if (first.equals("كلم") || first.equals("كلملي") || first.equals("اتصل")) {
+                String name = rest.replaceFirst("^(ب|على |علي )\\s*", "");
+                String num = find(name);
+                if (num == null) { say("مش لاقي " + name); return; }
+                startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num))));
+              } else if (first.equals("ابعت") && w.length > 2) {
+                String name = w[1].replaceFirst("^ل", "");
+                String msg = String.join(" ", Arrays.copyOfRange(w, 2, w.length));
+                String num = find(name);
+                if (num == null) { say("مش لاقي " + name); return; }
+                num = num.replaceAll("[^0-9+]", "");
+                if (num.startsWith("00")) num = num.substring(2);
+                else if (num.startsWith("0")) num = "2" + num;
+                num = num.replace("+", "");
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + num + "?text=" + Uri.encode(msg))));
+              } else if (first.startsWith("صحي") || norm(text).contains("منبه")) alarm(norm(text));
+              else say("لسه مش فاهم الأمر ده");
+            }
+
+            String find(String name) {
+              String target = norm(name), partial = null;
+              try (Cursor c = getContentResolver().query(Phone.CONTENT_URI, new String[]{Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+                while (c != null && c.moveToNext()) {
+                  String n = norm(String.valueOf(c.getString(0)));
+                  if (n.equals(target)) return c.getString(1);
+                  if (partial == null && n.startsWith(target + " ")) partial = c.getString(1);
+                }
+              } catch (SecurityException e) { return null; }
+              return partial;
+            }
+
+            void open(String name) {
+              String t = norm(name).replaceFirst("^ال", "");
+              String[][] alias = {{"يوتيوب","youtube"},{"واتساب","whatsapp"},{"واتس","whatsapp"},{"فيسبوك","facebook"},{"انستجرام","instagram"},{"تيك توك","tiktok"},{"كاميرا","camera"},{"اعدادات","settings"}};
+              String en = t;
+              for (String[] a : alias) if (t.equals(a[0])) en = a[1];
+              Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              for (ResolveInfo r : getPackageManager().queryIntentActivities(q, 0)) {
+                String label = norm(r.loadLabel(getPackageManager()).toString());
+                if (label.contains(t) || label.contains(en)) {
+                  startActivity(getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName));
+                  return;
+                }
+              }
+              say("مش لاقي تطبيق " + name);
+            }
+
+            void alarm(String t) {
+              String[] words = {"واحده","اتنين","تلاته","اربعه","خمسه","سته","سبعه","تمانيه","تسعه","عشره","حداشر","اتناشر"};
+              int h = -1, m = 0;
+              for (String x : t.split("\\s+")) {
+                if (x.matches("\\d{1,2}(:\\d{2})?")) {
+                  String[] p = x.split(":");
+                  h = Integer.parseInt(p[0]);
+                  if (p.length > 1) m = Integer.parseInt(p[1]);
+                }
+                for (int i = 0; i < 12; i++) if (x.equals(words[i])) h = i + 1;
+              }
+              if (h < 0 || h > 23 || m > 59) { say("قولّي الساعة كام"); return; }
+              if (t.contains("ونص")) m = 30;
+              if (t.contains("وربع")) m = 15;
+              if (t.contains("الا ربع")) { h = (h + 23) % 24; m = 45; }
+              if (h < 12 && (t.contains("بالليل") || t.contains("مساء") || t.contains("العصر") || t.contains("المغرب"))) h += 12;
+              startActivity(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m));
+            }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: mosaed-apk, path: app/build/outputs/apk/debug/app-debug.apk }
