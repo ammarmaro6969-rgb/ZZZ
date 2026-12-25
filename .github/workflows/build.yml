@@ -29,6 +29,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.READ_CONTACTS"/>
             <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
               <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -36,7 +37,7 @@ jobs:
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               <package android:name="com.whatsapp"/>
             </queries>
-            <application android:label="MAYA" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <application android:allowBackup="false" android:label="MAYA" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
@@ -121,6 +122,7 @@ jobs:
               btn.setTextColor(0xFFD9D4F0);
               btn.setGravity(Gravity.CENTER);
               btn.setPadding((int) (32 * d), 0, (int) (32 * d), 0);
+              title.setOnLongClickListener(v -> { settings(); return true; });
               root.addView(title);
               root.addView(orb, lp);
               root.addView(shadow, sp);
@@ -202,7 +204,78 @@ jobs:
               orb.animate().scaleX(1.15f).scaleY(1.15f).setDuration(250).start();
               handler.removeCallbacks(again);
               sr.cancel();
+              String key = prefs().getString("key", "");
+              if (key.isEmpty()) phone(s); else eleven(s, key);
+            }
+
+            android.media.MediaPlayer player;
+
+            android.content.SharedPreferences prefs() { return getSharedPreferences("maya", MODE_PRIVATE); }
+
+            void phone(String s) {
               if (tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "a") != TextToSpeech.SUCCESS) resume();
+            }
+
+            void eleven(String s, String key) {
+              String voice = prefs().getString("voice", "EXAVITQu4vr4xnSDxMaL");
+              java.io.File f = new java.io.File(getCacheDir(), Integer.toHexString((voice + s).hashCode()) + ".mp3");
+              new Thread(() -> {
+                try {
+                  if (!f.exists()) {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://api.elevenlabs.io/v1/text-to-speech/" + voice).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(15000);
+                    c.setDoOutput(true);
+                    c.setRequestProperty("xi-api-key", key);
+                    c.setRequestProperty("Content-Type", "application/json");
+                    String body = new org.json.JSONObject().put("text", s).put("model_id", "eleven_v3").toString();
+                    try (java.io.OutputStream o = c.getOutputStream()) { o.write(body.getBytes("UTF-8")); }
+                    if (c.getResponseCode() != 200) throw new Exception("كود " + c.getResponseCode());
+                    java.io.File tmp = new java.io.File(f.getPath() + ".part");
+                    try (java.io.InputStream in = c.getInputStream(); java.io.OutputStream o = new java.io.FileOutputStream(tmp)) {
+                      byte[] buf = new byte[8192];
+                      for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                    }
+                    tmp.renameTo(f);
+                  }
+                  handler.post(() -> play(f, s));
+                } catch (Exception e) {
+                  handler.post(() -> {
+                    Toast.makeText(this, "مشكلة في ElevenLabs: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    phone(s);
+                  });
+                }
+              }).start();
+            }
+
+            void play(java.io.File f, String s) {
+              try {
+                if (player != null) player.release();
+                player = new android.media.MediaPlayer();
+                player.setDataSource(f.getPath());
+                player.setOnCompletionListener(p -> resume());
+                player.prepare();
+                player.start();
+              } catch (Exception e) { phone(s); }
+            }
+
+            void settings() {
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              EditText k = new EditText(this);
+              k.setHint("ElevenLabs API Key");
+              k.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+              k.setText(prefs().getString("key", ""));
+              EditText v = new EditText(this);
+              v.setHint("Voice ID");
+              v.setText(prefs().getString("voice", "EXAVITQu4vr4xnSDxMaL"));
+              box.addView(k);
+              box.addView(v);
+              new android.app.AlertDialog.Builder(this).setTitle("صوت MAYA").setView(box)
+                .setPositiveButton("حفظ", (dlg, w) -> {
+                  prefs().edit().putString("key", k.getText().toString().trim()).putString("voice", v.getText().toString().trim()).apply();
+                  say("أنا مايا، إيه رأيك في صوتي؟");
+                }).show();
             }
 
             static String norm(String s) {
@@ -290,4 +363,4 @@ jobs:
           EOF
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
-        with: { name: MAYA-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with: { name: mosaed-apk, path: app/build/outputs/apk/debug/app-debug.apk }
